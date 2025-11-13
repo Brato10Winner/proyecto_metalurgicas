@@ -22,6 +22,9 @@ import {
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import * as ImagePicker from "expo-image-picker";
 import { Picker } from "@react-native-picker/picker";
+import * as FileSystem from "expo-file-system";
+import * as Sharing from "expo-sharing";
+import * as XLSX from "xlsx";
 
 function LogoTitle({ children }) {
   // children = texto de la pantalla (el "title" de cada Screen)
@@ -175,6 +178,27 @@ function InventarioLista({ navigation, route }) {
     }
   }, [api, q]);
 
+    async function exportarInventario() {
+    try {
+      await exportToExcel({
+        fileName: `Inventario_${ts()}.xlsx`,
+        sheetName: "Inventario",
+        columns: [
+          { header: "ID", key: "id_producto" },
+          { header: "Producto", key: "nombre_producto" },
+          { header: "Categoría", key: "categoria" },
+          { header: "Precio Unitario", key: "precio_unitario", value: (r) => Number(r.precio_unitario || 0) },
+          { header: "Stock Actual", key: "stock_inicial", value: (r) => Number(r.stock_inicial || 0) },
+          { header: "Stock Mínimo", key: "stock_minimo", value: (r) => Number(r.stock_minimo || 0) },
+          { header: "Imagen URL", key: "imagen_url" },
+        ],
+        data: items,
+      });
+    } catch (e) {
+      Alert.alert("Inventario", `No se pudo exportar: ${e.message}`);
+    }
+  }
+
   // Carga inicial una única vez
   useEffect(() => {
     cargar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */
@@ -204,6 +228,8 @@ function InventarioLista({ navigation, route }) {
         />
         <BtnOutline title="Buscar" onPress={cargar} />
       </View>
+
+      <BtnOutline title="Exportar Excel" onPress={exportarInventario} />
 
       <Btn
         title="Nuevo producto"
@@ -588,6 +614,28 @@ function VentasLista({ navigation, route }) {
       Alert.alert("Ventas", e.message);
     }
   }, [api]);
+    async function exportarVentas() {
+    try {
+      await exportToExcel({
+        fileName: `Ventas_${ts()}.xlsx`,
+        sheetName: "Ventas",
+        columns: [
+          { header: "ID Venta", key: "id" },
+          { header: "Fecha", key: "fecha" },
+          { header: "ID Producto", key: "id_producto" },
+          { header: "Producto", key: "nombre_producto" },
+          { header: "Cantidad", key: "cantidad_vendida", value: (r) => Number(r.cantidad_vendida || 0) },
+          { header: "Total Venta", key: "total_venta", value: (r) => Number(r.total_venta || 0) },
+          { header: "Observaciones", key: "observaciones" },
+          { header: "Imagen URL", key: "imagen_url" },
+        ],
+        data: items,
+      });
+    } catch (e) {
+      Alert.alert("Ventas", `No se pudo exportar: ${e.message}`);
+    }
+  }
+
 
   useEffect(() => {
     cargar(); /* eslint-disable-line react-hooks/exhaustive-deps */
@@ -604,6 +652,8 @@ function VentasLista({ navigation, route }) {
   return (
     <SafeAreaView style={s.container}>
       <Text style={s.h1}>Ventas</Text>
+
+      <BtnOutline title="Exportar Excel" onPress={exportarVentas} />
 
       <Btn
         title="Registrar venta"
@@ -938,26 +988,102 @@ function ConsumoLista({ navigation, route }) {
   const { baseURL, token } = route.params;
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [dirty, setDirty] = useState(0);
+  const isFocused = useIsFocused();
   const { api } = useApi(baseURL, token, setLoading);
 
-  async function cargar() {
+  // Carga consumos + opciones de inventario (para imagen_url y nombre)
+  const cargar = useCallback(async () => {
     try {
-      setItems(await api("/api/consumo"));
+      const [consumos, opciones] = await Promise.all([
+        api("/api/consumo"),
+        api("/api/inventario/opciones").catch(() => []),
+      ]);
+
+      const invMap = new Map(
+        (Array.isArray(opciones) ? opciones : opciones?.datos || []).map(
+          (p) => [
+            Number(p.id_producto),
+            { nombre: p.nombre_producto, imagen_url: p.imagen_url || null },
+          ]
+        )
+      );
+
+      const enriquecidos = (
+        Array.isArray(consumos) ? consumos : consumos?.datos || []
+      ).map((c) => {
+        const info = invMap.get(Number(c.id_producto)) || {};
+        return {
+          ...c,
+          nombre_producto: c.producto || info.nombre || `#${c.id_producto}`,
+          imagen_url: info.imagen_url || null,
+        };
+      });
+
+      setItems(enriquecidos);
     } catch (e) {
       Alert.alert("Consumo", e.message);
     }
+  }, [api]);
+    async function exportarConsumos() {
+    try {
+      await exportToExcel({
+        fileName: `Consumos_${ts()}.xlsx`,
+        sheetName: "Consumos",
+        columns: [
+          { header: "ID Consumo", key: "id" },
+          { header: "Fecha", key: "fecha" },
+          { header: "ID Producto", key: "id_producto" },
+          // El nombre puede venir como item.producto o lo “enriquecemos” como nombre_producto
+          { header: "Producto", key: "nombre_producto", value: (r) => r.nombre_producto || r.producto || `#${r.id_producto}` },
+          { header: "Cantidad", key: "cantidad", value: (r) => Number(r.cantidad ?? r.cantidad_vendida ?? 0) },
+          { header: "Valor", key: "valor", value: (r) => Number(r.valor ?? r.total_venta ?? 0) },
+          { header: "Tableros", key: "tableros", value: (r) => (r.tableros != null ? Number(r.tableros) : "") },
+          { header: "Parales", key: "parales", value: (r) => (r.parales != null ? Number(r.parales) : "") },
+          { header: "Venta Ref", key: "venta", value: (r) => (r.venta != null ? Number(r.venta) : "") },
+          { header: "Imagen URL", key: "imagen_url" },
+        ],
+        data: items,
+      });
+    } catch (e) {
+      Alert.alert("Consumo", `No se pudo exportar: ${e.message}`);
+    }
   }
+
+
+  // Carga inicial
   useEffect(() => {
-    cargar();
+    cargar(); // eslint-disable-line react-hooks/exhaustive-deps
   }, []);
+
+  // Recarga al volver del form si marcamos "dirty"
+  useEffect(() => {
+    if (isFocused && dirty > 0) {
+      cargar();
+      setDirty(0);
+    }
+  }, [isFocused, dirty, cargar]);
+
+  // Para que el form marque que hubo cambios
+  const handleSaved = useCallback(() => setDirty((d) => d + 1), []);
 
   return (
     <SafeAreaView style={s.container}>
-      <Text style={s.h1}>Consumo Taller</Text>
+      <Text style={s.h1}>Consumos</Text>
+
+      <BtnOutline title="Exportar Excel" onPress={exportarConsumos} />
+
       <Btn
         title="Registrar consumo"
-        onPress={() => navigation.navigate("ConsumoForm", { baseURL, token })}
+        onPress={() =>
+          navigation.navigate("ConsumoForm", {
+            baseURL,
+            token,
+            onSaved: handleSaved, // 👈 marcamos dirty cuando guarden
+          })
+        }
       />
+
       {loading ? (
         <ActivityIndicator />
       ) : (
@@ -965,14 +1091,60 @@ function ConsumoLista({ navigation, route }) {
           data={items}
           keyExtractor={(it) => String(it.id)}
           ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
+          refreshing={loading}
+          onRefresh={cargar}
           renderItem={({ item }) => (
             <View style={s.rowCard}>
+              {/* Miniatura del producto (si existe en inventario) */}
+              {item.imagen_url ? (
+                <Image
+                  source={{ uri: item.imagen_url }}
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 8,
+                    marginRight: 10,
+                    backgroundColor: "#e5e7eb",
+                  }}
+                  resizeMode="cover"
+                />
+              ) : (
+                <View
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 8,
+                    marginRight: 10,
+                    backgroundColor: "#e5e7eb",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text style={{ color: "#6b7280", fontSize: 10 }}>
+                    Sin foto
+                  </Text>
+                </View>
+              )}
+
               <View style={{ flex: 1 }}>
-                <Text style={s.title}>{item.producto}</Text>
+                <Text style={s.title}>{item.nombre_producto}</Text>
                 <Text style={s.muted}>
                   {item.fecha} · Cant: {item.cantidad} · ${item.valor}
                 </Text>
+                {/* Datos opcionales si existen */}
+                {item.tableros != null ||
+                item.parales != null ||
+                item.venta != null ? (
+                  <Text style={s.muted}>
+                    {item.tableros != null
+                      ? `Tableros: ${item.tableros}  `
+                      : ""}
+                    {item.parales != null ? `Parales: ${item.parales}  ` : ""}
+                    {item.venta != null ? `Venta: ${item.venta}` : ""}
+                  </Text>
+                ) : null}
               </View>
+
               <BtnOutline
                 title="Borrar"
                 onPress={async () => {
@@ -994,90 +1166,297 @@ function ConsumoLista({ navigation, route }) {
 
 // ====== Consumo Taller: Form ======
 function ConsumoForm({ navigation, route }) {
-  const { baseURL, token } = route.params;
-  const [fecha, setFecha] = useState(new Date().toISOString().slice(0, 10));
-  const [id_producto, setId] = useState("");
-  const [producto, setProducto] = useState("");
-  const [cantidad, setCantidad] = useState("");
-  const [valor, setValor] = useState("");
-  const [tableros, setTableros] = useState("");
-  const [parales, setParales] = useState("");
-  const [venta, setVenta] = useState("");
+  const { baseURL, token, onSaved, item } = route.params || {};
+  const editMode = !!item;
+
+  // Helpers
+  const normalizeNum = (v) => {
+    if (v === undefined || v === null) return "";
+    return String(v);
+  };
+  const toNumber = (v) => {
+    if (v === undefined || v === null) return NaN;
+    const s = String(v).trim();
+    if (!s) return NaN;
+    return Number(s.replace(/\./g, "").replace(",", "."));
+  };
+
+  // Estado (prefill si es edición)
+  const [fecha, setFecha] = useState(
+    editMode ? item.fecha : new Date().toISOString().slice(0, 10)
+  );
+  const [id_producto, setIdProducto] = useState(
+    editMode ? String(item.id_producto) : ""
+  );
+  // OJO: item puede venir con cantidad/valor o con cantidad_vendida/total_venta según tu GET
+  const cantidadInicial = item?.cantidad ?? item?.cantidad_vendida ?? "";
+  const valorInicial = item?.valor ?? item?.total_venta ?? "";
+
+  const [cantidad, setCantidad] = useState(normalizeNum(cantidadInicial));
+  const [valor, setValor] = useState(normalizeNum(valorInicial));
+  const [observaciones, setObs] = useState(""); // el back de consumo no lo usa, pero lo dejamos por si lo agregas
+
   const [loading, setLoading] = useState(false);
   const { api } = useApi(baseURL, token, setLoading);
 
+  // Productos para el combo
+  const [productos, setProductos] = useState([]); // [{id_producto,nombre_producto,imagen_url,precio_unitario}]
+  const [cargandoProductos, setCargandoProductos] = useState(false);
+  const [prevProducto, setPrevProducto] = useState(null);
+
+  // Cargar opciones del selector
+  useEffect(() => {
+    (async () => {
+      setCargandoProductos(true);
+      try {
+        let resp = await api("/api/inventario/opciones");
+        let lista = Array.isArray(resp) ? resp : resp?.datos || [];
+        if (!lista.length) {
+          resp = await api("/api/inventario");
+          lista = Array.isArray(resp) ? resp : resp?.datos || [];
+        }
+        setProductos(
+          (lista || []).map((p) => ({
+            id_producto: p.id_producto,
+            nombre_producto: p.nombre_producto,
+            imagen_url: p.imagen_url || null,
+            precio_unitario: Number(p.precio_unitario) || 0,
+          }))
+        );
+      } catch (e) {
+        Alert.alert("Consumos", e.message);
+      } finally {
+        setCargandoProductos(false);
+      }
+    })();
+  }, []);
+
+  // Vista previa al cambiar selección
+  useEffect(() => {
+    if (!id_producto) {
+      setPrevProducto(null);
+      return;
+    }
+    const p = productos.find(
+      (px) => String(px.id_producto) === String(id_producto)
+    );
+    if (p) {
+      setPrevProducto({
+        nombre_producto: p.nombre_producto,
+        imagen_url: p.imagen_url || null,
+        precio_unitario: p.precio_unitario,
+      });
+      // Autocalcular valor si está vacío o inválido
+      const qty = toNumber(cantidad);
+      const tot = toNumber(valor);
+      if (
+        !Number.isFinite(tot) &&
+        Number.isFinite(qty) &&
+        p.precio_unitario > 0
+      ) {
+        setValor(String(+(qty * p.precio_unitario).toFixed(2)));
+      }
+    } else {
+      setPrevProducto(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id_producto, productos]);
+
+  // Si cambian cantidad o producto, y no hay valor válido, autocalcular
+  useEffect(() => {
+    const p = productos.find(
+      (px) => String(px.id_producto) === String(id_producto)
+    );
+    if (!p) return;
+    const qty = toNumber(cantidad);
+    const tot = toNumber(valor);
+    if (
+      !Number.isFinite(tot) &&
+      Number.isFinite(qty) &&
+      p.precio_unitario > 0
+    ) {
+      setValor(String(+(qty * p.precio_unitario).toFixed(2)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cantidad]);
+
   async function guardar() {
     try {
-      await api("/api/consumo", {
-        method: "POST",
-        body: JSON.stringify({
-          fecha,
-          id_producto: Number(id_producto),
-          producto,
-          cantidad: Number(cantidad),
-          valor: Number(valor),
-          tableros: tableros ? Number(tableros) : null,
-          parales: parales ? Number(parales) : null,
-          venta: venta ? Number(venta) : null,
-        }),
-      });
-      Alert.alert("OK", "Consumo guardado");
-      navigation.goBack();
+      // Validaciones
+      const idNum = parseInt(id_producto, 10);
+      if (!idNum || Number.isNaN(idNum)) {
+        Alert.alert("Consumos", "Selecciona un producto del listado.");
+        return;
+      }
+
+      const qty = toNumber(cantidad);
+      if (!qty || Number.isNaN(qty) || qty <= 0) {
+        Alert.alert("Consumos", "Ingresa una cantidad válida (> 0).");
+        return;
+      }
+
+      let val = toNumber(valor);
+      if (!Number.isFinite(val) || val < 0) {
+        // Intentar autocalcular con precio_unitario
+        const p = productos.find((px) => px.id_producto === idNum);
+        if (p && p.precio_unitario > 0) {
+          val = +(qty * p.precio_unitario).toFixed(2);
+          setValor(String(val));
+        } else {
+          Alert.alert("Consumos", "Ingresa un total válido (≥ 0).");
+          return;
+        }
+      }
+
+      // Payload claro para consumo: cantidad/valor
+      const payload = {
+        fecha,
+        id_producto: idNum,
+        cantidad: qty,
+        valor: val,
+        // puedes enviar extras si tu back los usa:
+        // tableros, parales, venta,
+      };
+
+      console.log("[CONSUMO] payload →", payload);
+
+      if (editMode) {
+        // EDITAR (requiere PUT en el backend de consumo)
+        await api(`/api/consumo/${item.id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+      } else {
+        // CREAR
+        await api("/api/consumo", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
+
+      Alert.alert(
+        "OK",
+        editMode ? "Consumo actualizado" : "Consumo registrado"
+      );
+
+      // Marca dirty en la lista y navega directamente a Consumos
+      if (typeof onSaved === "function") onSaved();
+      navigation.navigate("ConsumoLista", { baseURL, token });
     } catch (e) {
-      Alert.alert("Consumo", e.message);
+      Alert.alert(
+        "Consumos",
+        e?.message ||
+          (editMode ? "No se pudo actualizar" : "No se pudo guardar")
+      );
     }
   }
 
   return (
     <SafeAreaView style={s.container}>
-      <Text style={s.h1}>Registrar consumo de taller</Text>
+      <Text style={s.h1}>
+        {editMode ? "Editar consumo" : "Registrar consumo"}
+      </Text>
       <ScrollView contentContainerStyle={{ gap: 8 }}>
         <Input value={fecha} onChangeText={setFecha} placeholder="YYYY-MM-DD" />
-        <Input
-          value={id_producto}
-          onChangeText={setId}
-          placeholder="ID Producto"
-          keyboardType="numeric"
-        />
-        <Input
-          value={producto}
-          onChangeText={setProducto}
-          placeholder="Producto (texto)"
-        />
+
+        <Text style={s.label}>Producto</Text>
+        {cargandoProductos ? (
+          <ActivityIndicator />
+        ) : (
+          <View
+            style={{
+              borderWidth: 1,
+              borderColor: "#e5e7eb",
+              borderRadius: 8,
+              overflow: "hidden",
+            }}
+          >
+            <Picker
+              selectedValue={id_producto}
+              onValueChange={(val) => setIdProducto(val)}
+            >
+              <Picker.Item label="Seleccione un producto..." value="" />
+              {productos.map((p) => (
+                <Picker.Item
+                  key={p.id_producto}
+                  label={`${p.id_producto} · ${p.nombre_producto}`}
+                  value={String(p.id_producto)}
+                />
+              ))}
+            </Picker>
+          </View>
+        )}
+
+        {/* Vista previa */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          {prevProducto ? (
+            <>
+              {prevProducto.imagen_url ? (
+                <Image
+                  source={{ uri: prevProducto.imagen_url }}
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 8,
+                    backgroundColor: "#e5e7eb",
+                  }}
+                  resizeMode="cover"
+                />
+              ) : (
+                <View
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 8,
+                    backgroundColor: "#e5e7eb",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text style={{ color: "#6b7280", fontSize: 10 }}>
+                    Sin foto
+                  </Text>
+                </View>
+              )}
+              <Text style={s.muted}>
+                {prevProducto.nombre_producto}
+                {prevProducto.precio_unitario
+                  ? ` · $${prevProducto.precio_unitario}`
+                  : ""}
+              </Text>
+            </>
+          ) : (
+            <Text style={s.muted}>
+              Seleccione un producto para ver la vista previa
+            </Text>
+          )}
+        </View>
+
         <Input
           value={cantidad}
           onChangeText={setCantidad}
-          placeholder="Cantidad"
+          placeholder="Cantidad (acepta 1,5)"
           keyboardType="numeric"
         />
         <Input
           value={valor}
           onChangeText={setValor}
-          placeholder="Valor"
+          placeholder="Total consumo (vacío = auto)"
           keyboardType="numeric"
         />
         <Input
-          value={tableros}
-          onChangeText={setTableros}
-          placeholder="Tableros (opcional)"
-          keyboardType="numeric"
+          value={observaciones}
+          onChangeText={setObs}
+          placeholder="Observaciones (opcional)"
         />
-        <Input
-          value={parales}
-          onChangeText={setParales}
-          placeholder="Parales (opcional)"
-          keyboardType="numeric"
-        />
-        <Input
-          value={venta}
-          onChangeText={setVenta}
-          placeholder="Venta (opcional)"
-          keyboardType="numeric"
-        />
+
         {loading ? (
           <ActivityIndicator />
         ) : (
-          <Btn title="Guardar" onPress={guardar} />
+          <Btn
+            title={editMode ? "Guardar cambios" : "Guardar"}
+            onPress={guardar}
+          />
         )}
       </ScrollView>
     </SafeAreaView>
@@ -1248,3 +1627,64 @@ const s = StyleSheet.create({
   btnOutlineText: { color: "#2563eb", fontWeight: "800" },
   grid: { gap: 12, marginVertical: 8 },
 });
+
+// Timestamp para nombres de archivo
+const ts = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(
+    d.getHours()
+  )}${p(d.getMinutes())}`;
+};
+
+// Exportador genérico a Excel (RN nativo y Web)
+async function exportToExcel({ fileName, sheetName, columns, data }) {
+  // data: array de objetos
+  // columns: [{ header: "Título Columna", key: "prop", value?: (row, i) => any }]
+  const rows = data.map((item, idx) => {
+    const row = {};
+    columns.forEach((col) => {
+      const val =
+        typeof col.value === "function" ? col.value(item, idx) : item[col.key];
+      row[col.header] = val ?? "";
+    });
+    return row;
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows, {
+    header: columns.map((c) => c.header),
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName);
+
+  if (Platform.OS === "web") {
+    const wbout = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+    const blob = new Blob([wbout], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const safe = fileName.endsWith(".xlsx") ? fileName : `${fileName}.xlsx`;
+    a.download = safe;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } else {
+    const wbout = XLSX.write(wb, { bookType: "xlsx", type: "base64" });
+    const safe = fileName.endsWith(".xlsx") ? fileName : `${fileName}.xlsx`;
+    const uri = FileSystem.cacheDirectory + safe;
+    await FileSystem.writeAsStringAsync(uri, wbout, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(uri, {
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        dialogTitle: safe,
+      });
+    }
+    return uri; // por si lo quieres usar
+  }
+}
